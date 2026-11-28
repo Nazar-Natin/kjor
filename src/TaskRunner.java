@@ -1,4 +1,6 @@
 import java.io.*;
+import java.util.ArrayList;
+import java.util.List;
 
 class TaskRunner {
 
@@ -8,8 +10,19 @@ class TaskRunner {
             return;
         }
 
-        String usrInput = args[0];
-        ProcessBuilder pb = new ProcessBuilder("cmd", "/c", usrInput);
+        List<String> usrInput = new ArrayList<String>();
+        usrInput.add("cmd");
+        usrInput.add("/c");
+
+        for (String argument : args) {
+            if (!argument.toString().isBlank()) {
+                usrInput.add(argument.toString().trim());
+            }
+        }
+
+        ProcessBuilder pb = new ProcessBuilder(usrInput);
+
+        pb.redirectErrorStream(true);
 
         try {
             Process process = pb.start();
