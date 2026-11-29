@@ -1,4 +1,5 @@
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -62,18 +63,43 @@ class TaskRunner {
             System.exit(1);
         }
 
-        List<String> configNames = new ArrayList<>();
-        List<String> configCommands = new ArrayList<>();
-        List<String> configPaths = new ArrayList<>();
+        ArrayList<Task> tasks = new ArrayList<>();
 
         try (BufferedReader br = Files.newBufferedReader(configPath)) {
             String line;
             while ((line = br.readLine()) != null) {
-                String[] parts = line.split(";");
+                if (!line.isBlank() && !line.trim().startsWith("#")) {
+                    String[] parts = line.split(";");
+                    String name = "";
+                    String command = "";
+                    List<String> arguments = new ArrayList<>();
+                    Path target = null;
+                    if (!parts[0].isBlank()) {
+                        name = parts[0].trim();
+                    } else {
+                        System.err.println("Name field can't be empty.");
+                        System.exit(1);
+                    }
+                    if (!parts[1].isBlank()) {
+                        String[] commandAndArgs = parts[1].trim().split("\\s+");
+                        command = commandAndArgs[0];
+                        if (commandAndArgs.length > 1) {
+                            for (int i = 1; i < commandAndArgs.length; i++) {
+                                arguments.add(commandAndArgs[i]);
+                            }
+                        }
+                    } else {
+                        System.err.println("Command field can't be empty.");
+                        System.exit(1);
+                    }
+                    if (parts.length > 2 && !parts[2].isBlank()) {
+                        target = Path.of(parts[2]);
+                    } else {
+                        target = Path.of("").toAbsolutePath().normalize();
+                    }
 
-                configNames.add(parts[0]);
-                configCommands.add(parts[1]);
-                configPaths.add(parts[2]);
+                    tasks.add(new Task(name, command, arguments, target));
+                }
             }
         } catch (FileNotFoundException e) {
             System.err.println("File not found.");
@@ -81,17 +107,15 @@ class TaskRunner {
             System.err.println("Input/output error: " + e.getMessage());
         }
 
-        ArrayList<Path> targetPaths = new ArrayList<>();
-
-        configPaths.forEach(cp -> {
-            Path targetPath = Path.of(cp);
+        tasks.forEach(t -> {
+            Path targetPath = t.getWorkingDirectory();
             targetPath = Path.of("")
                 .toAbsolutePath()
                 .resolve(targetPath)
                 .normalize();
 
             if (Files.exists(targetPath) && Files.isDirectory(targetPath)) {
-                targetPaths.add(targetPath);
+                t.setWorkingDirectory(targetPath);
             } else {
                 System.err.println(
                     "Path indicated in config file does not exist or it's not directory."
