@@ -96,7 +96,7 @@ class TaskRunner {
                         System.exit(1);
                     }
                     if (parts.length > 2 && !parts[2].isBlank()) {
-                        target = Path.of(parts[2]);
+                        target = Path.of(parts[2].trim());
                     } else {
                         target = Path.of("").toAbsolutePath().normalize();
                     }
@@ -214,7 +214,7 @@ class TaskRunner {
         }
         taskResults.forEach(tr -> {
             System.out.printf(
-                "| %-10s | %-8s | %10s | %1s |%n",
+                "| %-18s | %-8s | %10s | %4s |%n",
                 tr.name(),
                 tr.status(),
                 tr.duration() + "ms",
