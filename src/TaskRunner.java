@@ -8,6 +8,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 class TaskRunner {
@@ -16,11 +21,11 @@ class TaskRunner {
     private static String TIMEOUT = "--timeout";
     private static String PARALLEL = "--parallel";
 
-    public static void main(String[] args) {
-        String configValue = null;
-        int timeoutValue = 60;
-        boolean parallel = false;
+    public static String configValue = null;
+    public static int timeoutValue = 60;
+    public static boolean parallel = false;
 
+    public static void main(String[] args) {
         if (args.length == 0) {
             System.err.println("You need to introduce an argument first.");
             System.exit(1);
@@ -110,6 +115,8 @@ class TaskRunner {
             System.err.println("Input/output error: " + e.getMessage());
         }
 
+        List<Callable<TaskResult>> taskResults = new ArrayList<>();
+
         tasks.forEach(t -> {
             Path targetPath = t.getWorkingDirectory();
             targetPath = Path.of("")
@@ -125,81 +132,25 @@ class TaskRunner {
                 );
                 System.exit(1);
             }
+
+            Callable<TaskResult> c = new Callable<TaskResult>() {
+                public TaskResult call() throws Exception {
+                    return commpute(t);
+                }
+            };
+            taskResults.add(c);
         });
 
-        List<TaskResult> taskResults = new ArrayList<>();
+        List<Future<TaskResult>> results = null;
 
-        for (Task t : tasks) {
-            List<String> command = new ArrayList<>();
-            command.add(t.getCommand());
-            t.getArguments().forEach(a -> command.add(a));
-            ProcessBuilder pb = new ProcessBuilder(command)
-                .directory(t.getWorkingDirectory().toFile())
-                .redirectErrorStream(true);
-            try {
-                String name = t.getName();
-                String status;
-                long duration = 0;
-                int exitValue = 1;
-                StringBuffer output = new StringBuffer();
-
-                long startTime = System.nanoTime();
-
-                Process process = pb.start();
-
-                Thread readerThread = Thread.ofVirtual().start(() -> {
-                    try (
-                        BufferedReader br = new BufferedReader(
-                            new InputStreamReader(process.getInputStream())
-                        );
-                    ) {
-                        String line;
-                        while ((line = br.readLine()) != null) {
-                            output.append(line).append("\n");
-                        }
-                    } catch (IOException e) {
-                        System.err.println(
-                            "Input/output error: " + e.getMessage()
-                        );
-                    }
-                });
-
-                boolean processResult = process.waitFor(
-                    timeoutValue,
-                    TimeUnit.SECONDS
-                );
-
-                if (processResult) {
-                    exitValue = process.exitValue();
-                    status = exitValue == 0 ? "SUCCESS" : "FAILED";
-                } else {
-                    process.destroyForcibly();
-                    status = "TIMEOUT";
-                    exitValue = -1;
-                }
-
-                long endTime = System.nanoTime();
-
-                duration = TimeUnit.NANOSECONDS.toMillis(endTime - startTime);
-
-                readerThread.join();
-
-                taskResults.add(
-                    new TaskResult(
-                        name,
-                        status,
-                        duration,
-                        exitValue,
-                        output.toString()
-                    )
-                );
-            } catch (IOException e) {
-                System.err.println("Input/output error: " + e.getMessage());
-            } catch (InterruptedException e) {
-                System.err.println(
-                    "Process was interrupted: " + e.getMessage()
-                );
-            }
+        try (
+            ExecutorService es = parallel
+                ? Executors.newCachedThreadPool()
+                : Executors.newSingleThreadExecutor()
+        ) {
+            results = es.invokeAll(taskResults);
+        } catch (InterruptedException e) {
+            System.err.println("Execution was interrupted.");
         }
 
         System.out.println("======== Task Results ========");
@@ -212,55 +163,109 @@ class TaskRunner {
                 System.err.println("Input/output error: " + e.getMessage());
             }
         }
-        taskResults.forEach(tr -> {
-            System.out.printf(
-                "| %-18s | %-8s | %10s | %4s |%n",
-                tr.name(),
-                tr.status(),
-                tr.duration() + "ms",
-                tr.exitValue()
-            );
+        results.forEach(r -> {
+            TaskResult tr = null;
+            try {
+                tr = r.get();
+            } catch (InterruptedException e) {
+                System.err.println("Execution was interrupted.");
+            } catch (ExecutionException e) {
+                System.err.println("Execution error.");
+            }
 
-            String logFileName =
-                tr.name().trim().toLowerCase().replaceAll("[^a-zA-Z0-9]", "_") +
-                ".txt";
+            if (tr != null) {
+                System.out.printf(
+                    "| %-18s | %-8s | %10s | %4s |%n",
+                    tr.getName(),
+                    tr.getStatus(),
+                    tr.getDuration() + "ms",
+                    tr.getExitValue()
+                );
 
-            Path logFile = logDir.resolve(logFileName);
+                String logFileName =
+                    tr
+                        .getName()
+                        .trim()
+                        .toLowerCase()
+                        .replaceAll("[^a-zA-Z0-9]", "_") + ".txt";
 
+                Path logFile = logDir.resolve(logFileName);
+
+                try (
+                    BufferedWriter bw = new BufferedWriter(
+                        new FileWriter(logFile.toFile())
+                    );
+                ) {
+                    bw.write(tr.toString());
+                    bw.newLine();
+                } catch (IOException e) {
+                    System.err.println("Input/output error: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    public static TaskResult commpute(Task t)
+        throws InterruptedException, IOException
+    {
+        List<String> command = new ArrayList<>();
+        command.add(t.getCommand());
+        t.getArguments().forEach(a -> command.add(a));
+        ProcessBuilder pb = new ProcessBuilder(command)
+            .directory(t.getWorkingDirectory().toFile())
+            .redirectErrorStream(true);
+
+        long duration = 0;
+
+        long startTime = System.nanoTime();
+
+        Process process = pb.start();
+
+        StringBuffer output = new StringBuffer();
+
+        Thread readerThread = Thread.ofVirtual().start(() -> {
             try (
-                BufferedWriter bw = new BufferedWriter(
-                    new FileWriter(logFile.toFile())
+                BufferedReader br = new BufferedReader(
+                    new InputStreamReader(process.getInputStream())
                 );
             ) {
-                bw.write(tr.toString());
-                bw.newLine();
+                String line;
+                while ((line = br.readLine()) != null) {
+                    output.append(line).append("\n");
+                }
             } catch (IOException e) {
                 System.err.println("Input/output error: " + e.getMessage());
             }
         });
-    }
-}
 
-record TaskResult(
-    String name,
-    String status,
-    long duration,
-    int exitValue,
-    String output
-) {
-    @Override
-    public String toString() {
-        return (
-            "Task: " +
-            name +
-            "\nStatus: " +
-            status +
-            "\nRan for: " +
-            duration +
-            "ms\nExit value: " +
-            exitValue +
-            "\nOutput: " +
-            output
+        boolean processResult = process.waitFor(
+            TaskRunner.timeoutValue,
+            TimeUnit.SECONDS
+        );
+
+        String status;
+        int exitValue = 1;
+
+        if (processResult) {
+            exitValue = process.exitValue();
+            status = exitValue == 0 ? "SUCCESS" : "FAILED";
+        } else {
+            process.destroyForcibly();
+            status = "TIMEOUT";
+            exitValue = -1;
+        }
+
+        long endTime = System.nanoTime();
+
+        duration = TimeUnit.NANOSECONDS.toMillis(endTime - startTime);
+
+        readerThread.join();
+        return new TaskResult(
+            t.getName(),
+            status,
+            duration,
+            exitValue,
+            output.toString()
         );
     }
 }
