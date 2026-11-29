@@ -1,5 +1,7 @@
 import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.FileNotFoundException;
+import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.file.Files;
@@ -173,6 +175,7 @@ class TaskRunner {
                 } else {
                     process.destroyForcibly();
                     status = "TIMEOUT";
+                    exitValue = -1;
                 }
 
                 long endTime = System.nanoTime();
@@ -198,6 +201,43 @@ class TaskRunner {
                 );
             }
         }
+
+        System.out.println("======== Task Results ========");
+
+        Path logDir = Path.of("./logs");
+        if (!Files.exists(logDir)) {
+            try {
+                Files.createDirectory(logDir);
+            } catch (IOException e) {
+                System.err.println("Input/output error: " + e.getMessage());
+            }
+        }
+        taskResults.forEach(tr -> {
+            System.out.printf(
+                "| %-10s | %-8s | %10s | %1s |%n",
+                tr.name(),
+                tr.status(),
+                tr.duration() + "ms",
+                tr.exitValue()
+            );
+
+            String logFileName =
+                tr.name().trim().toLowerCase().replaceAll("[^a-zA-Z0-9]", "_") +
+                ".txt";
+
+            Path logFile = logDir.resolve(logFileName);
+
+            try (
+                BufferedWriter bw = new BufferedWriter(
+                    new FileWriter(logFile.toFile())
+                );
+            ) {
+                bw.write(tr.toString());
+                bw.newLine();
+            } catch (IOException e) {
+                System.err.println("Input/output error: " + e.getMessage());
+            }
+        });
     }
 }
 
@@ -207,4 +247,20 @@ record TaskResult(
     long duration,
     int exitValue,
     String output
-) {}
+) {
+    @Override
+    public String toString() {
+        return (
+            "Task: " +
+            name +
+            "\nStatus: " +
+            status +
+            "\nRan for: " +
+            duration +
+            "ms\nExit value: " +
+            exitValue +
+            "\nOutput: " +
+            output
+        );
+    }
+}
