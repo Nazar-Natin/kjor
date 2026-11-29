@@ -1,11 +1,12 @@
 import java.io.BufferedReader;
-import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 class TaskRunner {
 
@@ -15,7 +16,7 @@ class TaskRunner {
 
     public static void main(String[] args) {
         String configValue = null;
-        int timeoutValue;
+        int timeoutValue = 60;
         boolean parallel = false;
 
         if (args.length == 0) {
@@ -123,5 +124,87 @@ class TaskRunner {
                 System.exit(1);
             }
         });
+
+        List<TaskResult> taskResults = new ArrayList<>();
+
+        for (Task t : tasks) {
+            List<String> command = new ArrayList<>();
+            command.add(t.getCommand());
+            t.getArguments().forEach(a -> command.add(a));
+            ProcessBuilder pb = new ProcessBuilder(command)
+                .directory(t.getWorkingDirectory().toFile())
+                .redirectErrorStream(true);
+            try {
+                String name = t.getName();
+                String status;
+                long duration = 0;
+                int exitValue = 1;
+                StringBuffer output = new StringBuffer();
+
+                long startTime = System.nanoTime();
+
+                Process process = pb.start();
+
+                Thread readerThread = Thread.ofVirtual().start(() -> {
+                    try (
+                        BufferedReader br = new BufferedReader(
+                            new InputStreamReader(process.getInputStream())
+                        );
+                    ) {
+                        String line;
+                        while ((line = br.readLine()) != null) {
+                            output.append(line).append("\n");
+                        }
+                    } catch (IOException e) {
+                        System.err.println(
+                            "Input/output error: " + e.getMessage()
+                        );
+                    }
+                });
+
+                boolean processResult = process.waitFor(
+                    timeoutValue,
+                    TimeUnit.SECONDS
+                );
+
+                if (processResult) {
+                    exitValue = process.exitValue();
+                    status = exitValue == 0 ? "SUCCESS" : "FAILED";
+                } else {
+                    process.destroyForcibly();
+                    status = "TIMEOUT";
+                }
+
+                long endTime = System.nanoTime();
+
+                duration = TimeUnit.NANOSECONDS.toMillis(endTime - startTime);
+
+                readerThread.join();
+
+                taskResults.add(
+                    new TaskResult(
+                        name,
+                        status,
+                        duration,
+                        exitValue,
+                        output.toString()
+                    )
+                );
+            } catch (IOException e) {
+                System.err.println("Input/output error: " + e.getMessage());
+            } catch (InterruptedException e) {
+                System.err.println(
+                    "Process was interrupted: " + e.getMessage()
+                );
+            }
+        }
     }
 }
+
+record TaskResult(
+    String name,
+    String status,
+    long duration,
+    int exitValue,
+    String output
+) {}
