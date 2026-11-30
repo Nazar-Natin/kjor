@@ -1,6 +1,5 @@
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
-import java.io.FileNotFoundException;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -32,7 +31,6 @@ class TaskRunner {
         }
 
         List<String> usrInput = new ArrayList<String>();
-
         for (String argument : args) {
             if (!argument.isBlank()) {
                 usrInput.add(argument.trim());
@@ -45,112 +43,60 @@ class TaskRunner {
             !usrInput.contains(PARALLEL)
         ) {
             System.err.println("You need to introduce at least one argument.");
+            System.exit(1);
         }
 
         if (usrInput.contains(CONFIGURATION)) {
             int index = usrInput.indexOf(CONFIGURATION);
+            if (index + 1 >= usrInput.size()) {
+                System.err.println("Missing path after --config.");
+                System.exit(1);
+            }
             configValue = usrInput.get(index + 1);
         }
         if (usrInput.contains(TIMEOUT)) {
             int index = usrInput.indexOf(TIMEOUT);
+            if (index + 1 >= usrInput.size()) {
+                System.err.println("Missing value after --timeout.");
+                System.exit(1);
+            }
             timeoutValue = Integer.parseInt(usrInput.get(index + 1));
         }
         if (usrInput.contains(PARALLEL)) {
             parallel = true;
         }
 
-        Path configPath = null;
-
-        if (!configValue.isEmpty() || !configValue.isBlank()) {
-            configPath = Path.of(configValue);
-            configPath = configPath.toAbsolutePath();
-        }
-
-        if (!Files.isReadable(configPath)) {
-            System.err.println("Config directory should be readable.");
+        if (configValue == null || configValue.isBlank()) {
+            System.err.println("Config file path must be provided.");
             System.exit(1);
         }
 
-        ArrayList<Task> tasks = new ArrayList<>();
+        Path projectRoot = Path.of("").toAbsolutePath().normalize();
+        Path configPath = Path.of(configValue).toAbsolutePath().normalize();
 
-        try (BufferedReader br = Files.newBufferedReader(configPath)) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                if (!line.isBlank() && !line.trim().startsWith("#")) {
-                    String[] parts = line.split(";");
-                    String name = "";
-                    String command = "";
-                    List<String> arguments = new ArrayList<>();
-                    Path target = null;
-                    if (!parts[0].isBlank()) {
-                        name = parts[0].trim();
-                    } else {
-                        System.err.println("Name field can't be empty.");
-                        System.exit(1);
-                    }
-                    if (!parts[1].isBlank()) {
-                        String[] commandAndArgs = parts[1].trim().split("\\s+");
-                        command = commandAndArgs[0];
-                        if (commandAndArgs.length > 1) {
-                            for (int i = 1; i < commandAndArgs.length; i++) {
-                                arguments.add(commandAndArgs[i]);
-                            }
-                        }
-                    } else {
-                        System.err.println("Command field can't be empty.");
-                        System.exit(1);
-                    }
-                    if (parts.length > 2 && !parts[2].isBlank()) {
-                        target = Path.of(parts[2].trim());
-                    } else {
-                        target = Path.of("").toAbsolutePath().normalize();
-                    }
-
-                    tasks.add(new Task(name, command, arguments, target));
-                }
-            }
-        } catch (FileNotFoundException e) {
-            System.err.println("File not found.");
-        } catch (IOException e) {
-            System.err.println("Input/output error: " + e.getMessage());
+        List<Task> tasks = null;
+        try {
+            tasks = parseConfig(configPath, projectRoot);
+        } catch (IllegalArgumentException | IOException e) {
+            System.err.println(e.getMessage());
+            System.exit(1);
         }
 
-        List<Callable<TaskResult>> taskResults = new ArrayList<>();
+        List<Callable<TaskResult>> callables = new ArrayList<>();
+        for (Task t : tasks) {
+            callables.add(() -> commpute(t));
+        }
 
-        tasks.forEach(t -> {
-            Path targetPath = t.getWorkingDirectory();
-            targetPath = Path.of("")
-                .toAbsolutePath()
-                .resolve(targetPath)
-                .normalize();
-
-            if (Files.exists(targetPath) && Files.isDirectory(targetPath)) {
-                t.setWorkingDirectory(targetPath);
-            } else {
-                System.err.println(
-                    "Path indicated in config file does not exist or it's not directory."
-                );
-                System.exit(1);
-            }
-
-            Callable<TaskResult> c = new Callable<TaskResult>() {
-                public TaskResult call() throws Exception {
-                    return commpute(t);
-                }
-            };
-            taskResults.add(c);
-        });
-
-        List<Future<TaskResult>> results = null;
-
+        List<Future<TaskResult>> results = List.of();
         try (
             ExecutorService es = parallel
                 ? Executors.newCachedThreadPool()
                 : Executors.newSingleThreadExecutor()
         ) {
-            results = es.invokeAll(taskResults);
+            results = es.invokeAll(callables);
         } catch (InterruptedException e) {
             System.err.println("Execution was interrupted.");
+            Thread.currentThread().interrupt();
         }
 
         System.out.println("======== Task Results ========");
@@ -163,6 +109,7 @@ class TaskRunner {
                 System.err.println("Input/output error: " + e.getMessage());
             }
         }
+
         results.forEach(r -> {
             TaskResult tr = null;
             try {
@@ -170,7 +117,9 @@ class TaskRunner {
             } catch (InterruptedException e) {
                 System.err.println("Execution was interrupted.");
             } catch (ExecutionException e) {
-                System.err.println("Execution error.");
+                System.err.println(
+                    "Execution error: " + e.getCause().getMessage()
+                );
             }
 
             if (tr != null) {
@@ -215,8 +164,6 @@ class TaskRunner {
             .directory(t.getWorkingDirectory().toFile())
             .redirectErrorStream(true);
 
-        long duration = 0;
-
         long startTime = System.nanoTime();
 
         Process process = pb.start();
@@ -257,7 +204,7 @@ class TaskRunner {
 
         long endTime = System.nanoTime();
 
-        duration = TimeUnit.NANOSECONDS.toMillis(endTime - startTime);
+        long duration = TimeUnit.NANOSECONDS.toMillis(endTime - startTime);
 
         readerThread.join();
         return new TaskResult(
@@ -267,5 +214,75 @@ class TaskRunner {
             exitValue,
             output.toString()
         );
+    }
+
+    static Path resolvePath(Path baseDir, String rawPath) {
+        Path resolved =
+            rawPath == null || rawPath.isBlank()
+                ? baseDir.toAbsolutePath().normalize()
+                : baseDir.toAbsolutePath().resolve(rawPath.trim()).normalize();
+
+        if (!Files.exists(resolved) || !Files.isDirectory(resolved)) {
+            throw new IllegalArgumentException(
+                "Path indicated in config file does not exist or is not a directory: " +
+                    resolved
+            );
+        }
+        return resolved;
+    }
+
+    static List<Task> parseConfig(
+        Path configPath,
+        Path baseDir
+    ) throws IOException {
+        if (configPath == null || !Files.isReadable(configPath)) {
+            throw new IllegalArgumentException(
+                "Config file does not exist or is not readable."
+            );
+        }
+
+        List<Task> tasks = new ArrayList<>();
+
+        try (BufferedReader br = Files.newBufferedReader(configPath)) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (!line.isBlank() && !line.trim().startsWith("#")) {
+                    String[] parts = line.split(";");
+                    if (parts.length < 2) {
+                        throw new IllegalArgumentException(
+                            "Invalid config line: " + line
+                        );
+                    }
+
+                    String name = parts[0].trim();
+                    if (name.isEmpty()) {
+                        throw new IllegalArgumentException(
+                            "Name field can not be empty."
+                        );
+                    }
+
+                    String rawCommand = parts[1].trim();
+                    if (rawCommand.isEmpty()) {
+                        throw new IllegalArgumentException(
+                            "Command field can not be empty."
+                        );
+                    }
+
+                    String[] commandAndArgs = rawCommand.split("\\s+");
+                    String command = commandAndArgs[0];
+                    List<String> arguments = new ArrayList<>();
+                    for (int i = 1; i < commandAndArgs.length; i++) {
+                        arguments.add(commandAndArgs[i]);
+                    }
+
+                    String rawTarget = parts.length > 2 ? parts[2] : null;
+                    Path target = resolvePath(baseDir, rawTarget);
+
+                    tasks.add(new Task(name, command, arguments, target));
+                }
+            }
+        }
+
+        return tasks;
     }
 }
